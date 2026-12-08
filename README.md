@@ -21,6 +21,18 @@ For contact-form `POST` requests from allowed site origins, the Worker:
 | `wrangler.fantasy-playtime.jsonc` | Fantasy Playtime production deployment configuration |
 | `wrangler.jsonc` | Charlie Yaris production deployment configuration |
 
+Error responses include a machine-readable `code` alongside the human-readable `error` message.
+
+Code | When the worker returns it
+--- | ---
+`invalid-email` | The email address is invalid (400)
+`invalid-request` | The method, origin, content type, body size or shape, or subject line is invalid (400, 403, 405, 413, or 415)
+`missing-field` | A required contact field is absent or blank (400)
+`send-failed` | Resend could not deliver the contact message (502)
+`too-long` | A field exceeds its length limit (400)
+`unavailable` | Required worker configuration is missing (503)
+`verification-failed` | The Turnstile token is absent or fails verification (400 or 403)
+
 ## Requirements
 
 - Node.js and npm
