@@ -21,6 +21,18 @@ For contact-form `POST` requests from allowed site origins, the Worker:
 | `wrangler.fantasy-playtime.jsonc` | Fantasy Playtime production deployment configuration |
 | `wrangler.jsonc` | Charlie Yaris production deployment configuration |
 
+Error responses include a machine-readable `code` alongside the human-readable `error` message.
+
+Code | When the worker returns it
+--- | ---
+`invalid-email` | The email address is invalid (400)
+`invalid-request` | The method, origin, content type, body size or shape, or subject line is invalid (400, 403, 405, 413, or 415)
+`missing-field` | A required contact field is absent or blank (400)
+`send-failed` | Resend could not deliver the contact message (502)
+`too-long` | A field exceeds its length limit (400)
+`unavailable` | Required worker configuration is missing (503)
+`verification-failed` | The Turnstile token is absent or fails verification (400 or 403)
+
 ## Requirements
 
 - Node.js and npm
@@ -126,11 +138,11 @@ This runs `wrangler deploy` using `wrangler.jsonc`. The configuration names the 
 `workers_dev` to `true`, so Cloudflare publishes it to the account's `workers.dev` subdomain. Adding routes or a custom
 domain does not disable that endpoint while `workers_dev` is `true`; set `workers_dev` to `false` to remove it.
 
-Pushes to `main` also deploy automatically through `.github/workflows/deploy.yml`; see
+Pushes to `main` also deploy both Workers automatically through `.github/workflows/deploy.yml`; see
 [GitHub Actions Workflows](#github-actions-workflows) for the required repository secret and variable.
 
-The existing workflow intentionally remains scoped to Charlie Yaris. After reviewing the Fantasy Playtime code, create
-its isolated Worker and Custom Domain from this repository root:
+Deploy the Fantasy Playtime Worker and its Custom Domain without the workflow, as its first deploy did, from this
+repository root:
 
 ```bash
 npx wrangler deploy --config wrangler.fantasy-playtime.jsonc
@@ -186,7 +198,8 @@ This repository keeps a `dev` branch open for active development. `.github/workf
 wrapper around the
 [shared auto-create dev PR workflow](https://github.com/cyaris/shared-automation#githubworkflowsauto-create-dev-pryml);
 after changes are pushed to `dev`, the shared workflow opens a pull request back to the default branch when one does not
-already exist.
+already exist. The wrapper also runs on pushes to `main` and on manual dispatch, and skips `dev` pushes while the
+`DEV_PR_OPEN` repository variable is `true`.
 
 `.github/workflows/auto-release.yml` is a manual-only wrapper around the
 [shared auto-release workflow](https://github.com/cyaris/shared-automation#githubworkflowsauto-releaseyml). It defaults
@@ -197,21 +210,22 @@ the generated plan and explicitly enabling publication for an approved run.
 [shared workflow-validation workflow](https://github.com/cyaris/shared-automation#githubworkflowsworkflow-validationyml)
 and validates this repository's own workflow files with `actionlint` and `zizmor` when they change.
 
-`.github/workflows/ci.yml` runs `npm test` and `npm run format:check` on pushes to `dev` and `main`, and supports manual
+`.github/workflows/ci.yml` runs `npm test` and `npm run format:check` on pushes to `main`, and supports manual
 dispatch. The repository has no build, type-check, or lint script, so those shared CI steps are explicitly disabled.
 
-`.github/workflows/deploy.yml` is repository-owned deployment logic, not a shared-automation wrapper. It deploys only
-the Charlie Yaris Worker with [`cloudflare/wrangler-action`](https://github.com/cloudflare/wrangler-action) on every
-push to `main`, and supports manual `workflow_dispatch` restricted to the `cyaris` actor. Tests and formatting must pass
-in the deployment workflow before Wrangler runs. It requires:
+`.github/workflows/deploy.yml` is repository-owned deployment logic, not a shared-automation wrapper. It deploys the
+Charlie Yaris Worker and then the Fantasy Playtime Worker with
+[`cloudflare/wrangler-action`](https://github.com/cloudflare/wrangler-action) on every push to `main`, so both always
+run the same `src/contact.js`, and supports manual `workflow_dispatch` restricted to the `cyaris` actor. Tests and
+formatting must pass in the deployment workflow before Wrangler runs. It requires:
 
-- A `CLOUDFLARE_API_TOKEN` repository secret with permission to edit this Worker.
+- A `CLOUDFLARE_API_TOKEN` repository secret with permission to edit both Workers and the
+  `contact-api.fantasyplaytime.com` Custom Domain.
 - A `CLOUDFLARE_ACCOUNT_ID` repository variable.
 
-The workflow fails clearly if either is missing rather than silently skipping the deploy. It does not deploy the
-Fantasy Playtime Worker or create any Worker secrets. Configure the Charlie Yaris secrets directly in the Cloudflare
-account; they persist across deploys. Deploy Fantasy Playtime manually with the reviewed command in [Deploy](#deploy),
-then configure its separately scoped `RESEND_API_KEY` and `TURNSTILE_SECRET` secrets.
+The workflow fails clearly if either is missing rather than silently skipping the deploy. It creates no Worker
+secrets. Configure each Worker's secrets directly in the Cloudflare account, as [Deploy](#deploy) describes for
+Fantasy Playtime; they persist across deploys.
 
 First-party reusable workflow references intentionally track `cyaris/shared-automation@main`. This repository and the
 shared workflow repository have the same owner, so following the production branch keeps fixes current without granting

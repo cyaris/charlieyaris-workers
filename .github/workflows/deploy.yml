@@ -62,9 +62,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Deploy to Cloudflare Workers
+      - name: Deploy the Charlie Yaris Worker
         uses: cloudflare/wrangler-action@ebbaa1584979971c8614a24965b4405ff95890e0 # v4.0.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.118.0"
+
+      - name: Deploy the Fantasy Playtime Worker
+        uses: cloudflare/wrangler-action@ebbaa1584979971c8614a24965b4405ff95890e0 # v4.0.0
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --config wrangler.fantasy-playtime.jsonc
           wranglerVersion: "4.118.0"

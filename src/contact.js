@@ -158,7 +158,7 @@ export function createContactWorker(options) {
 
 			if (request.method === 'OPTIONS') {
 				if (!allowedOrigins.has(origin)) {
-					return new Response(null, { status: 403, headers: { Vary: 'Origin' } });
+					return Response.json({ code: 'invalid-request', error: 'Origin not allowed.' }, { status: 403, headers: { Vary: 'Origin' } });
 				}
 
 				return new Response(null, {
@@ -174,11 +174,11 @@ export function createContactWorker(options) {
 			}
 
 			if (request.method !== 'POST') {
-				return createJsonResponse(requestConfig, { error: 'Method not allowed.' }, 405, origin);
+				return createJsonResponse(requestConfig, { code: 'invalid-request', error: 'Method not allowed.' }, 405, origin);
 			}
 
 			if (!allowedOrigins.has(origin)) {
-				return createJsonResponse(requestConfig, { error: 'Origin not allowed.' }, 403, origin);
+				return createJsonResponse(requestConfig, { code: 'invalid-request', error: 'Origin not allowed.' }, 403, origin);
 			}
 
 			const turnstileSecret = env[config.turnstileSecretBinding];
@@ -188,30 +188,38 @@ export function createContactWorker(options) {
 
 				return createJsonResponse(
 					requestConfig,
-					{ error: 'The contact service is temporarily unavailable. Please try again later.' },
-					500,
+					{ code: 'unavailable', error: 'The contact service is temporarily unavailable. Please try again later.' },
+					503,
 					origin,
 				);
 			}
 
 			if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')) {
-				return createJsonResponse(requestConfig, { error: 'Content-Type must be application/json.' }, 415, origin);
+				return createJsonResponse(requestConfig, { code: 'invalid-request', error: 'Content-Type must be application/json.' }, 415, origin);
 			}
 
 			const parsedBody = await readJsonBody(request);
 
 			if (parsedBody.error === 'too-large') {
-				return createJsonResponse(requestConfig, { error: 'Request body is too large.' }, 413, origin);
+				return createJsonResponse(requestConfig, { code: 'invalid-request', error: 'Request body is too large.' }, 413, origin);
 			}
 
 			if (parsedBody.error || parsedBody.value == null || typeof parsedBody.value !== 'object' || Array.isArray(parsedBody.value)) {
-				return createJsonResponse(requestConfig, { error: 'Invalid request body.' }, 400, origin);
+				return createJsonResponse(requestConfig, { code: 'invalid-request', error: 'Invalid request body.' }, 400, origin);
 			}
 
 			const { name, email, subject, message, website = '', turnstileToken } = parsedBody.value;
 
-			if ([name, email, subject, message, website, turnstileToken].some((value) => typeof value !== 'string')) {
-				return createJsonResponse(requestConfig, { error: 'Invalid request body.' }, 400, origin);
+			if ([name, email, subject, message, website, turnstileToken].some((value) => value !== undefined && typeof value !== 'string')) {
+				return createJsonResponse(requestConfig, { code: 'invalid-request', error: 'Invalid request body.' }, 400, origin);
+			}
+
+			if ([name, email, subject, message].includes(undefined)) {
+				return createJsonResponse(requestConfig, { code: 'missing-field', error: 'Invalid request body.' }, 400, origin);
+			}
+
+			if (turnstileToken === undefined) {
+				return createJsonResponse(requestConfig, { code: 'verification-failed', error: 'Invalid request body.' }, 400, origin);
 			}
 
 			// Humans never fill in this field, so acknowledge bots without spending provider requests.
@@ -226,11 +234,11 @@ export function createContactWorker(options) {
 			const trimmedTurnstileToken = asText(turnstileToken).trim();
 
 			if (!trimmedName || !trimmedEmail || !trimmedSubject || !trimmedMessage) {
-				return createJsonResponse(requestConfig, { error: 'Please complete every required field.' }, 400, origin);
+				return createJsonResponse(requestConfig, { code: 'missing-field', error: 'Please complete every required field.' }, 400, origin);
 			}
 
 			if (!isValidEmail(trimmedEmail)) {
-				return createJsonResponse(requestConfig, { error: 'Please enter a valid email address.' }, 400, origin);
+				return createJsonResponse(requestConfig, { code: 'invalid-email', error: 'Please enter a valid email address.' }, 400, origin);
 			}
 
 			if (
@@ -240,15 +248,15 @@ export function createContactWorker(options) {
 				trimmedMessage.length > 5000 ||
 				trimmedTurnstileToken.length > 2048
 			) {
-				return createJsonResponse(requestConfig, { error: 'One or more fields are too long.' }, 400, origin);
+				return createJsonResponse(requestConfig, { code: 'too-long', error: 'One or more fields are too long.' }, 400, origin);
 			}
 
 			if (/\r|\n/.test(trimmedSubject)) {
-				return createJsonResponse(requestConfig, { error: 'Subject must be a single line.' }, 400, origin);
+				return createJsonResponse(requestConfig, { code: 'invalid-request', error: 'Subject must be a single line.' }, 400, origin);
 			}
 
 			if (!trimmedTurnstileToken) {
-				return createJsonResponse(requestConfig, { error: 'Spam verification is required.' }, 400, origin);
+				return createJsonResponse(requestConfig, { code: 'verification-failed', error: 'Spam verification is required.' }, 400, origin);
 			}
 
 			const turnstile = await verifyTurnstile(trimmedTurnstileToken, request.headers.get('CF-Connecting-IP') ?? '', turnstileSecret);
@@ -267,7 +275,12 @@ export function createContactWorker(options) {
 					product: config.productName,
 				});
 
-				return createJsonResponse(requestConfig, { error: 'Spam verification failed. Please try again.' }, 403, origin);
+				return createJsonResponse(
+					requestConfig,
+					{ code: 'verification-failed', error: 'Spam verification failed. Please try again.' },
+					403,
+					origin,
+				);
 			}
 
 			const safeName = escapeHtml(trimmedName);
@@ -310,13 +323,23 @@ export function createContactWorker(options) {
 					product: config.productName,
 				});
 
-				return createJsonResponse(requestConfig, { error: 'The message could not be sent. Please try again later.' }, 502, origin);
+				return createJsonResponse(
+					requestConfig,
+					{ code: 'send-failed', error: 'The message could not be sent. Please try again later.' },
+					502,
+					origin,
+				);
 			}
 
 			if (!contactResponse.ok) {
 				logError('resend_contact_http_error', { product: config.productName, status: contactResponse.status });
 
-				return createJsonResponse(requestConfig, { error: 'The message could not be sent. Please try again later.' }, 502, origin);
+				return createJsonResponse(
+					requestConfig,
+					{ code: 'send-failed', error: 'The message could not be sent. Please try again later.' },
+					502,
+					origin,
+				);
 			}
 
 			try {

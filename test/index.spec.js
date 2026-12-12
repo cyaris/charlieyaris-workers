@@ -102,6 +102,7 @@ describe('shared contact worker behavior', () => {
 		expect(allowed.status).toBe(204);
 		expect(allowed.headers.get('Access-Control-Allow-Origin')).toBe(CHARLIE_ORIGIN);
 		expect(rejected.status).toBe(403);
+		expect((await rejected.json()).code).toBe('invalid-request');
 	});
 
 	it('rejects unsupported methods and unknown origins', async () => {
@@ -111,7 +112,9 @@ describe('shared contact worker behavior', () => {
 		const originResponse = await fetchCharlie(postRequest(validPayload(), { origin: 'https://evil.example' }));
 
 		expect(methodResponse.status).toBe(405);
+		expect((await methodResponse.json()).code).toBe('invalid-request');
 		expect(originResponse.status).toBe(403);
+		expect((await originResponse.json()).code).toBe('invalid-request');
 	});
 
 	it.each(['CONTACT_FROM_EMAIL', 'CONTACT_TO_EMAIL', 'RESEND_API_KEY', 'TURNSTILE_SECRET_KEY'])(
@@ -119,8 +122,9 @@ describe('shared contact worker behavior', () => {
 		async (binding) => {
 			const response = await fetchCharlie(postRequest(validPayload()), { ...charlieEnv, [binding]: undefined });
 
-			expect(response.status).toBe(500);
+			expect(response.status).toBe(503);
 			expect(await response.json()).toEqual({
+				code: 'unavailable',
 				error: 'The contact service is temporarily unavailable. Please try again later.',
 			});
 		},
@@ -137,6 +141,7 @@ describe('shared contact worker behavior', () => {
 			const rejected = await fetchCharlie(postRequest(validPayload(), { origin: localOrigin }), productionEnv);
 
 			expect(rejected.status, localOrigin).toBe(403);
+			expect((await rejected.json()).code).toBe('invalid-request');
 
 			const developmentCalls = mockOutboundFetch({ turnstileHostname: localHostname });
 			const accepted = await fetchCharlie(postRequest(validPayload(), { origin: localOrigin }), developmentEnv);
@@ -155,6 +160,7 @@ describe('shared contact worker behavior', () => {
 			const localHostnameInProduction = await fetchCharlie(postRequest(validPayload()), productionEnv);
 
 			expect(localHostnameInProduction.status, localHostname).toBe(403);
+			expect((await localHostnameInProduction.json()).code).toBe('verification-failed');
 			vi.unstubAllGlobals();
 		}
 	});
@@ -177,8 +183,11 @@ describe('shared contact worker behavior', () => {
 		const oversized = await fetchCharlie(postRequest({ ...validPayload(), message: 'a'.repeat(17_000) }));
 
 		expect(nonJson.status).toBe(415);
+		expect((await nonJson.json()).code).toBe('invalid-request');
 		expect(malformed.status).toBe(400);
+		expect((await malformed.json()).code).toBe('invalid-request');
 		expect(oversized.status).toBe(413);
+		expect((await oversized.json()).code).toBe('invalid-request');
 	});
 
 	it('silently accepts the honeypot without calling external services', async () => {
@@ -193,17 +202,21 @@ describe('shared contact worker behavior', () => {
 		const response = await fetchCharlie(postRequest({ ...validPayload(), [field]: { invalid: true } }));
 
 		expect(response.status).toBe(400);
+		expect((await response.json()).code).toBe('invalid-request');
 	});
 
-	it('rejects missing fields, invalid email, missing verification, and header injection', async () => {
-		const responses = await Promise.all([
-			fetchCharlie(postRequest({ ...validPayload(), name: ' ' })),
-			fetchCharlie(postRequest({ ...validPayload(), email: 'not-an-email' })),
-			fetchCharlie(postRequest({ ...validPayload(), turnstileToken: ' ' })),
-			fetchCharlie(postRequest({ ...validPayload(), subject: 'Hello\nBcc: victim@example.com' })),
-		]);
+	it.each([
+		[{ name: undefined }, 'missing-field', 'Invalid request body.'],
+		[{ name: ' ' }, 'missing-field', 'Please complete every required field.'],
+		[{ email: 'not-an-email' }, 'invalid-email', 'Please enter a valid email address.'],
+		[{ turnstileToken: undefined }, 'verification-failed', 'Invalid request body.'],
+		[{ turnstileToken: ' ' }, 'verification-failed', 'Spam verification is required.'],
+		[{ subject: 'Hello\nAnother line' }, 'invalid-request', 'Subject must be a single line.'],
+	])('rejects invalid fields %j with %s', async (fields, code, error) => {
+		const response = await fetchCharlie(postRequest({ ...validPayload(), ...fields }));
 
-		expect(responses.map((response) => response.status)).toEqual([400, 400, 400, 400]);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ code, error });
 	});
 
 	it('enforces every field length limit', async () => {
@@ -217,6 +230,7 @@ describe('shared contact worker behavior', () => {
 			const response = await fetchCharlie(postRequest({ ...validPayload(), [field]: value }));
 
 			expect(response.status, field).toBe(400);
+			expect((await response.json()).code).toBe('too-long');
 		}
 	});
 
@@ -231,6 +245,7 @@ describe('shared contact worker behavior', () => {
 			const response = await fetchCharlie(postRequest(validPayload()));
 
 			expect(response.status).toBe(403);
+			expect((await response.json()).code).toBe('verification-failed');
 			vi.unstubAllGlobals();
 		}
 	});
@@ -244,6 +259,7 @@ describe('shared contact worker behavior', () => {
 		const failedTurnstileBody = await failedTurnstile.text();
 
 		expect(failedTurnstile.status).toBe(403);
+		expect(JSON.parse(failedTurnstileBody).code).toBe('verification-failed');
 		expect(failedTurnstileBody).not.toContain('private Turnstile network detail');
 
 		vi.unstubAllGlobals();
@@ -261,6 +277,7 @@ describe('shared contact worker behavior', () => {
 		const failedResendBody = await failedResend.text();
 
 		expect(failedResend.status).toBe(502);
+		expect(JSON.parse(failedResendBody).code).toBe('send-failed');
 		expect(failedResendBody).not.toContain('private Resend network detail');
 	});
 
@@ -273,6 +290,7 @@ describe('shared contact worker behavior', () => {
 		const failedConfirmation = await fetchCharlie(postRequest(validPayload()));
 
 		expect(failedContact.status).toBe(502);
+		expect((await failedContact.json()).code).toBe('send-failed');
 		expect(failedConfirmation.status).toBe(200);
 	});
 
@@ -329,6 +347,7 @@ describe('Fantasy Playtime contact worker', () => {
 			const response = await fetchFantasy(postRequest(validPayload(), { origin: rejectedOrigin }));
 
 			expect(response.status, rejectedOrigin).toBe(403);
+			expect((await response.json()).code).toBe('invalid-request');
 		}
 	});
 
@@ -339,7 +358,8 @@ describe('Fantasy Playtime contact worker', () => {
 			TURNSTILE_SECRET_KEY: 'wrong-product-secret',
 		});
 
-		expect(response.status).toBe(500);
+		expect(response.status).toBe(503);
+		expect((await response.json()).code).toBe('unavailable');
 	});
 
 	it('rejects a verified token with the wrong hostname or action', async () => {
@@ -351,6 +371,7 @@ describe('Fantasy Playtime contact worker', () => {
 			const response = await fetchFantasy(postRequest(validPayload(), { origin }));
 
 			expect(response.status).toBe(403);
+			expect((await response.json()).code).toBe('verification-failed');
 			vi.unstubAllGlobals();
 		}
 	});
